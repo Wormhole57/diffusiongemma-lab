@@ -1,0 +1,36 @@
+diff --git a/examples/diffusion/diffusion-cli.cpp b/examples/diffusion/diffusion-cli.cpp
+index ea78785ab..74e42f8d7 100644
+--- a/examples/diffusion/diffusion-cli.cpp
++++ b/examples/diffusion/diffusion-cli.cpp
+@@ -21,6 +21,7 @@
+ #include <algorithm>
+ #include <clocale>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <string>
+@@ -40,6 +41,8 @@ struct callback_data {
+ };
+ 
+ // Query the terminal size for the visual viewport; fall back to 24x80 when it can't be read (piped output).
++// DIFFUSION_VISUAL_ROWS / DIFFUSION_VISUAL_COLS override both, so an embedding frontend that consumes the
++// frames over a pipe can size the canvas viewport itself instead of being clamped to the fallback.
+ static void get_terminal_size(int32_t & rows, int32_t & cols) {
+     rows = 24;
+     cols = 80;
+@@ -58,6 +61,14 @@ static void get_terminal_size(int32_t & rows, int32_t & cols) {
+         cols = ws.ws_col > 0 ? ws.ws_col : 80;
+     }
+ #endif
++    if (const char * env_rows = getenv("DIFFUSION_VISUAL_ROWS")) {
++        const int r = atoi(env_rows);
++        if (r > 1) { rows = r; }
++    }
++    if (const char * env_cols = getenv("DIFFUSION_VISUAL_COLS")) {
++        const int c = atoi(env_cols);
++        if (c > 0) { cols = c; }
++    }
+ }
+ 
+ static bool diffusion_step_callback(int32_t             step,
