@@ -34,6 +34,18 @@ Requirements: macOS (Metal) or Linux (CUDA detected via `nvidia-smi`), `git`, `c
 | `DIFFUSIONGEMMA_REPO` | `unsloth/diffusiongemma-26B-A4B-it-GGUF` | HF repo for the Models panel |
 | `SKIP_MODEL_SETUP=1` | – | Skip clone/build, just start the app |
 
+## Performance
+
+Each denoising step is a full forward pass over `[prefix | canvas]`, so generation speed is
+`steps × ms/step`. Every reply shows its metrics (tokens, tok/s, steps, ms/step). The levers:
+
+- **Max steps / block** (Generation panel) — caps the entropy-bound sampler; fewer steps is
+  directly faster at some quality cost. Auto (48) usually converges in 12–30 steps anyway.
+- **Quant choice** (Models panel) — Q4_K_M moves ~40% fewer bytes per step than Q8_0, which
+  speeds up memory-bound inference; pick the largest quant that fits comfortably in memory.
+- Flash attention is on by default (`auto`); benchmarked on Metal it converges in fewer
+  sampler steps and wins on wall time.
+
 ## How it works
 
 An Express + Vite dev server (`server/dev.ts`) spawns `llama-diffusion-cli --diffusion-visual` and speaks to it over stdio. The CLI repaints its denoising canvas inside DEC 2026 synchronized-update markers; the server splits the byte stream on those markers to recover complete frames (step, block, and canvas text), streams them to the React frontend over SSE, and parses the final reply that the CLI prints after the last frame. A small patch (`patches/`) lets the server set the canvas viewport via environment variables, since a piped CLI would otherwise clamp it to 24×80.

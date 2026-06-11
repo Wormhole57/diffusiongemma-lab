@@ -1,0 +1,72 @@
+diff --git a/examples/diffusion/diffusion-cli.cpp b/examples/diffusion/diffusion-cli.cpp
+index ea78785ab..834339d2b 100644
+--- a/examples/diffusion/diffusion-cli.cpp
++++ b/examples/diffusion/diffusion-cli.cpp
+@@ -21,6 +21,7 @@
+ #include <algorithm>
+ #include <clocale>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <string>
+@@ -40,6 +41,8 @@ struct callback_data {
+ };
+ 
+ // Query the terminal size for the visual viewport; fall back to 24x80 when it can't be read (piped output).
++// DIFFUSION_VISUAL_ROWS / DIFFUSION_VISUAL_COLS override both, so an embedding frontend that consumes the
++// frames over a pipe can size the canvas viewport itself instead of being clamped to the fallback.
+ static void get_terminal_size(int32_t & rows, int32_t & cols) {
+     rows = 24;
+     cols = 80;
+@@ -58,6 +61,14 @@ static void get_terminal_size(int32_t & rows, int32_t & cols) {
+         cols = ws.ws_col > 0 ? ws.ws_col : 80;
+     }
+ #endif
++    if (const char * env_rows = getenv("DIFFUSION_VISUAL_ROWS")) {
++        const int r = atoi(env_rows);
++        if (r > 1) { rows = r; }
++    }
++    if (const char * env_cols = getenv("DIFFUSION_VISUAL_COLS")) {
++        const int c = atoi(env_cols);
++        if (c > 0) { cols = c; }
++    }
+ }
+ 
+ static bool diffusion_step_callback(int32_t             step,
+@@ -390,6 +401,7 @@ int main(int argc, char ** argv) {
+     // per pass; with --diffusion-blocks > 1 we run block-autoregressively, committing each block to the
+     // prefix and denoising the next until an end token, a repetition loop, the block budget, or the ubatch
+     // limit (the whole [prefix | canvas] must fit in one non-causal ubatch). Returns the trimmed text.
++    int32_t last_turn_tokens = 0;
+     auto run_turn = [&](const std::string & formatted_prompt) -> std::string {
+         std::vector<llama_token> prefix = common_tokenize(vocab, formatted_prompt,
+                                                           /*add special*/ true, /*parse special*/ true);
+@@ -409,6 +421,7 @@ int main(int argc, char ** argv) {
+                 LOG_INF("Error: diffusion generation failed\n");
+                 return "";
+             }
++            last_turn_tokens = n_generated - n_input;
+             return common_detokenize(vocab,
+                 std::vector<llama_token>(output_tokens.begin() + n_input, output_tokens.begin() + n_generated), false);
+         }
+@@ -457,6 +470,7 @@ int main(int argc, char ** argv) {
+             prefix.insert(prefix.end(), canvas, canvas + cut);  // commit the block, denoise the next
+         }
+ 
++        last_turn_tokens = (int32_t) response.size();
+         return common_detokenize(vocab, response, false);
+     };
+ 
+@@ -507,8 +521,9 @@ int main(int argc, char ** argv) {
+         }
+         LOG("\n%s\n", response.c_str());
+         if (use_eb && cb_data.steps_seen > 0) {
+-            LOG("total time: %.2fms, time per step: %.2fms (%d steps over %d blocks, entropy-bound)\n",
+-                turn_us / 1000.0, turn_us / 1000.0 / cb_data.steps_seen, cb_data.steps_seen, cb_data.blocks_seen);
++            LOG("total time: %.2fms, time per step: %.2fms (%d steps over %d blocks, %d tokens, entropy-bound)\n",
++                turn_us / 1000.0, turn_us / 1000.0 / cb_data.steps_seen, cb_data.steps_seen, cb_data.blocks_seen,
++                last_turn_tokens);
+         }
+         return response;
+     };

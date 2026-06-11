@@ -779,6 +779,13 @@ input[type="range"]::-moz-range-thumb {
   word-break: break-word;
 }
 
+.message-metrics {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  padding: 0 2px;
+}
+
 .message-replay,
 .message-trace {
   border: 1px solid var(--line-soft);

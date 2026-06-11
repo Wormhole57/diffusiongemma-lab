@@ -43,6 +43,17 @@ type ChatMessage = {
   tracePhase?: VisualState["phase"];
   frames?: VisualFrame[];
   thinking?: string;
+  metrics?: TurnMetrics;
+};
+
+type TurnMetrics = {
+  totalMs: number;
+  perStepMs: number;
+  steps: number;
+  blocks: number;
+  tokens: number | null;
+  tokensPerSec: number | null;
+  prefillMs: number | null;
 };
 
 type RuntimeStatus = {
@@ -85,6 +96,7 @@ type ServerEvent =
   | { type: "assistant_trace"; id: string; trace: string; frameCount: number; phase: VisualState["phase"] }
   | { type: "assistant_frames"; id: string; frames: VisualFrame[] }
   | { type: "assistant_thinking"; id: string; thinking: string }
+  | { type: "assistant_metrics"; id: string; metrics: TurnMetrics }
   | { type: "models"; models: ModelVariant[]; downloading: string | null }
   | { type: "model_progress"; id: string; received: number; total: number }
   | { type: "visual"; visual: VisualState }
@@ -455,6 +467,8 @@ function App() {
   const [visual, setVisual] = useState<VisualState>(emptyVisual);
   const [input, setInput] = useState("");
   const [nPredict, setNPredict] = useState(4096);
+  const [maxSteps, setMaxSteps] = useState(0);
+  const firstFrameAtRef = useRef<number | null>(null);
   const [error, setError] = useState("");
   const [terminal, setTerminal] = useState("");
   const [models, setModels] = useState<ModelVariant[]>([]);
@@ -555,7 +569,18 @@ function App() {
         );
       }
 
+      if (event.type === "assistant_metrics") {
+        setMessages((existing) =>
+          existing.map((message) =>
+            message.id === event.id ? { ...message, metrics: event.metrics } : message
+          )
+        );
+      }
+
       if (event.type === "visual") {
+        if (event.visual.frameCount <= 1) {
+          firstFrameAtRef.current = event.visual.frameCount === 1 ? Date.now() : null;
+        }
         setVisual(event.visual);
       }
 
@@ -623,7 +648,7 @@ function App() {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, nPredict })
+      body: JSON.stringify({ message, nPredict, maxSteps })
     });
 
     if (!response.ok) {
@@ -694,7 +719,21 @@ function App() {
               value={nPredict}
               onChange={(event) => setNPredict(Number(event.target.value))}
             />
-            <p className="range-hint">Generation stops early at an end token; changing this reloads the model.</p>
+            <label className="range-label" htmlFor="steps">
+              Max steps / block <span>{maxSteps === 0 ? "auto (48)" : maxSteps}</span>
+            </label>
+            <input
+              id="steps"
+              min={0}
+              max={64}
+              step={8}
+              type="range"
+              value={maxSteps}
+              onChange={(event) => setMaxSteps(Number(event.target.value))}
+            />
+            <p className="range-hint">
+              Fewer steps denoise faster at some quality cost. Changing either slider reloads the model.
+            </p>
           </div>
 
           <div className="panel-block paths">
@@ -730,6 +769,7 @@ function App() {
                   message={message}
                   live={message.id === liveAssistantId}
                   visual={visual}
+                  firstFrameAt={firstFrameAtRef.current}
                 />
               ))
             )}
@@ -876,11 +916,13 @@ function Metric({ label, value }: { label: string; value: string }) {
 function MessageBubble({
   message,
   live,
-  visual
+  visual,
+  firstFrameAt
 }: {
   message: ChatMessage;
   live?: boolean;
   visual?: VisualState;
+  firstFrameAt?: number | null;
 }) {
   const traceLabel =
     message.traceFrameCount && message.traceFrameCount > 0
@@ -890,11 +932,20 @@ function MessageBubble({
   const showLiveCanvas = live && visual && visual.phase === "denoising" && visual.frame;
   const showThinking = live && (!visual || visual.phase === "prefill" || !visual.frame);
 
+  const liveStepsPerSec =
+    showLiveCanvas && firstFrameAt && visual!.frameCount > 2
+      ? (visual!.frameCount / Math.max(0.001, (Date.now() - firstFrameAt) / 1000)).toFixed(1)
+      : null;
+
   return (
     <article className={`message ${message.role} ${showLiveCanvas ? "denoising" : ""}`}>
       <div className="message-label">
         {message.role}
-        {showLiveCanvas ? <span className="live-tag">denoising · {visual!.percent}%</span> : null}
+        {showLiveCanvas ? (
+          <span className="live-tag">
+            denoising · {visual!.percent}%{liveStepsPerSec ? ` · ${liveStepsPerSec} steps/s` : ""}
+          </span>
+        ) : null}
       </div>
       {showLiveCanvas ? (
         <div className="message-content live">
@@ -941,6 +992,16 @@ function MessageBubble({
           <summary>Replay denoising · {message.frames.length} frames</summary>
           <ReplayPlayer frames={message.frames} />
         </details>
+      ) : null}
+      {message.role === "assistant" && message.metrics && !showLiveCanvas ? (
+        <div className="message-metrics">
+          {message.metrics.tokens !== null ? `${message.metrics.tokens} tok` : null}
+          {message.metrics.tokensPerSec !== null ? ` · ${message.metrics.tokensPerSec} tok/s` : null}
+          {` · ${message.metrics.steps} steps / ${message.metrics.blocks} block${message.metrics.blocks > 1 ? "s" : ""}`}
+          {` · ${Math.round(message.metrics.perStepMs)} ms/step`}
+          {` · ${(message.metrics.totalMs / 1000).toFixed(1)}s`}
+          {message.metrics.prefillMs !== null ? ` (+${(message.metrics.prefillMs / 1000).toFixed(1)}s prefill)` : null}
+        </div>
       ) : null}
       {message.role === "assistant" && message.trace ? (
         <details className="message-trace">

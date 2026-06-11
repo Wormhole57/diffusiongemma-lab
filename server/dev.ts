@@ -20,6 +20,17 @@ type ChatMessage = {
   tracePhase?: VisualState["phase"];
   frames?: VisualFrame[];
   thinking?: string;
+  metrics?: TurnMetrics;
+};
+
+type TurnMetrics = {
+  totalMs: number;       // runner-reported generation wall time
+  perStepMs: number;
+  steps: number;
+  blocks: number;
+  tokens: number | null; // from the patched timing line; null with an unpatched runner
+  tokensPerSec: number | null;
+  prefillMs: number | null; // request received -> first canvas frame
 };
 
 type VisualFrame = {
@@ -38,6 +49,7 @@ type StreamEvent =
   | { type: "assistant_trace"; id: string; trace: string; frameCount: number; phase: VisualState["phase"] }
   | { type: "assistant_frames"; id: string; frames: VisualFrame[] }
   | { type: "assistant_thinking"; id: string; thinking: string }
+  | { type: "assistant_metrics"; id: string; metrics: TurnMetrics }
   | { type: "models"; models: ModelVariant[]; downloading: string | null }
   | { type: "model_progress"; id: string; received: number; total: number }
   | { type: "visual"; visual: VisualState }
@@ -422,6 +434,8 @@ const MAX_MESSAGES_WITH_FRAMES = 6;
 // its last frame can be streamed into the chat without waiting for the turn to
 // finish. The completion parse still replaces this with the authoritative text.
 let committedText = "";
+let turnStartedAt: number | null = null;
+let firstFrameAt: number | null = null;
 
 function commitBlock(frameText: string) {
   committedText += frameText.replace(/^ /, ""); // the canvas seeds each block with one pad space
@@ -505,6 +519,10 @@ function handleFrame(content: string) {
     percent,
     block
   };
+
+  if (visual.frameCount === 1 && firstFrameAt === null) {
+    firstFrameAt = Date.now();
+  }
 
   currentFrames.push({ frame: visual.frame, step, totalSteps, percent, block });
   if (currentFrames.length > MAX_FRAMES_PER_MESSAGE) {
@@ -669,6 +687,26 @@ function handleStdout(data: string) {
       currentAssistant.thinking = thinking;
       emit({ type: "assistant_thinking", id: currentAssistant.id, thinking });
     }
+
+    const timing = responseBuffer.match(
+      /total time:\s*([\d.]+)ms, time per step:\s*([\d.]+)ms \((\d+) steps over (\d+) blocks(?:, (\d+) tokens)?/i
+    );
+    if (timing && currentAssistant) {
+      const totalMs = Number(timing[1]);
+      const tokens = timing[5] !== undefined ? Number(timing[5]) : null;
+      const metrics: TurnMetrics = {
+        totalMs,
+        perStepMs: Number(timing[2]),
+        steps: Number(timing[3]),
+        blocks: Number(timing[4]),
+        tokens,
+        tokensPerSec: tokens !== null && totalMs > 0 ? Math.round((tokens / (totalMs / 1000)) * 10) / 10 : null,
+        prefillMs: turnStartedAt !== null && firstFrameAt !== null ? firstFrameAt - turnStartedAt : null
+      };
+      currentAssistant.metrics = metrics;
+      emit({ type: "assistant_metrics", id: currentAssistant.id, metrics });
+    }
+
     committedText = "";
     visual = { ...visual, phase: "complete", percent: visual.totalSteps > 0 ? 100 : visual.percent };
     emit({ type: "visual", visual });
@@ -685,13 +723,15 @@ function handleStderr(data: string) {
 }
 
 let processNPredict: number | null = null;
+let processMaxSteps: number | null = null;
 
-function startModel(nPredict = 4096) {
+function startModel(nPredict = 4096, maxSteps = 0) {
   const resolvedModel = resolveModelPath();
   if (
     llama &&
     processState === "running" &&
     processNPredict === nPredict &&
+    processMaxSteps === maxSteps &&
     runnerModelPath === resolvedModel
   ) {
     return;
@@ -734,6 +774,9 @@ function startModel(nPredict = 4096) {
     "--diffusion-visual",
     "--diffusion-visual-progress"
   ];
+  if (maxSteps > 0) {
+    args.push("--diffusion-eb-max-steps", String(maxSteps));
+  }
 
   const child = spawn(binaryPath, args, {
     cwd: root,
@@ -750,6 +793,7 @@ function startModel(nPredict = 4096) {
   });
   llama = child;
   processNPredict = nPredict;
+  processMaxSteps = maxSteps;
   runnerModelPath = resolvedModel;
 
   updateStatus("running");
@@ -805,7 +849,8 @@ app.get("/api/events", (req, res) => {
 
 app.post("/api/chat", (req, res) => {
   const message = String(req.body?.message ?? "").trim();
-  const nPredict = Number(req.body?.nPredict ?? 1024);
+  const nPredict = Number(req.body?.nPredict ?? 4096);
+  const maxSteps = Number(req.body?.maxSteps ?? 0);
 
   if (!message) {
     res.status(400).json({ error: "Message is required." });
@@ -813,11 +858,13 @@ app.post("/api/chat", (req, res) => {
   }
 
   try {
-    startModel(Number.isFinite(nPredict) ? nPredict : 1024);
+    startModel(Number.isFinite(nPredict) ? nPredict : 4096, Number.isFinite(maxSteps) ? maxSteps : 0);
     currentAssistant = null;
     responseBuffer = "";
     currentFrames = [];
     committedText = "";
+    turnStartedAt = Date.now();
+    firstFrameAt = null;
     lastStep = -1;
     visual = { ...emptyVisual(), phase: "prefill", updatedAt: Date.now() };
     emit({ type: "visual", visual });
@@ -891,7 +938,7 @@ app.post("/api/models/load", async (req, res) => {
   }
   try {
     setActiveModel(path.join(modelDir, variant.files[0].name));
-    startModel(processNPredict ?? 4096);
+    startModel(processNPredict ?? 4096, processMaxSteps ?? 0);
     void emitModels();
     res.json({ ok: true });
   } catch (error) {
