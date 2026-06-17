@@ -1,5 +1,5 @@
 diff --git a/examples/diffusion/diffusion-cli.cpp b/examples/diffusion/diffusion-cli.cpp
-index ea78785ab..834339d2b 100644
+index 3d206357b..ac2f78514 100644
 --- a/examples/diffusion/diffusion-cli.cpp
 +++ b/examples/diffusion/diffusion-cli.cpp
 @@ -21,6 +21,7 @@
@@ -34,7 +34,7 @@ index ea78785ab..834339d2b 100644
  }
  
  static bool diffusion_step_callback(int32_t             step,
-@@ -390,6 +401,7 @@ int main(int argc, char ** argv) {
+@@ -414,6 +425,7 @@ int main(int argc, char ** argv) {
      // per pass; with --diffusion-blocks > 1 we run block-autoregressively, committing each block to the
      // prefix and denoising the next until an end token, a repetition loop, the block budget, or the ubatch
      // limit (the whole [prefix | canvas] must fit in one non-causal ubatch). Returns the trimmed text.
@@ -42,7 +42,7 @@ index ea78785ab..834339d2b 100644
      auto run_turn = [&](const std::string & formatted_prompt) -> std::string {
          std::vector<llama_token> prefix = common_tokenize(vocab, formatted_prompt,
                                                            /*add special*/ true, /*parse special*/ true);
-@@ -409,6 +421,7 @@ int main(int argc, char ** argv) {
+@@ -433,6 +445,7 @@ int main(int argc, char ** argv) {
                  LOG_INF("Error: diffusion generation failed\n");
                  return "";
              }
@@ -50,7 +50,7 @@ index ea78785ab..834339d2b 100644
              return common_detokenize(vocab,
                  std::vector<llama_token>(output_tokens.begin() + n_input, output_tokens.begin() + n_generated), false);
          }
-@@ -457,6 +470,7 @@ int main(int argc, char ** argv) {
+@@ -481,6 +494,7 @@ int main(int argc, char ** argv) {
              prefix.insert(prefix.end(), canvas, canvas + cut);  // commit the block, denoise the next
          }
  
@@ -58,15 +58,14 @@ index ea78785ab..834339d2b 100644
          return common_detokenize(vocab, response, false);
      };
  
-@@ -507,8 +521,9 @@ int main(int argc, char ** argv) {
-         }
-         LOG("\n%s\n", response.c_str());
+@@ -533,8 +547,8 @@ int main(int argc, char ** argv) {
          if (use_eb && cb_data.steps_seen > 0) {
+             const double total_ms = turn_us / 1000.0;
+             const double per_step = total_ms / cb_data.steps_seen;
 -            LOG("total time: %.2fms, time per step: %.2fms (%d steps over %d blocks, entropy-bound)\n",
--                turn_us / 1000.0, turn_us / 1000.0 / cb_data.steps_seen, cb_data.steps_seen, cb_data.blocks_seen);
+-                total_ms, per_step, cb_data.steps_seen, cb_data.blocks_seen);
 +            LOG("total time: %.2fms, time per step: %.2fms (%d steps over %d blocks, %d tokens, entropy-bound)\n",
-+                turn_us / 1000.0, turn_us / 1000.0 / cb_data.steps_seen, cb_data.steps_seen, cb_data.blocks_seen,
-+                last_turn_tokens);
-         }
-         return response;
-     };
++                total_ms, per_step, cb_data.steps_seen, cb_data.blocks_seen, last_turn_tokens);
+             // effective tok/s = canvas tokens this turn / wall time; in-step parallel = canvas / per-step
+             // (every canvas position is refined each step; step count divides it down to effective).
+             if (canvas_length > 0 && cb_data.blocks_seen > 0) {
